@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Quran recitation check</title>
+  <style>
+    :root {
+      font-family: system-ui, Segoe UI, Roboto, sans-serif;
+      color: #1a1a1a;
+      background: #f4f5f7;
+    }
+    body { max-width: 42rem; margin: 0 auto; padding: 1.25rem; }
+    h1 { font-size: 1.25rem; font-weight: 600; margin: 0 0 1rem; }
+    fieldset {
+      border: 1px solid #d8dce3;
+      border-radius: 8px;
+      padding: 1rem;
+      margin: 0 0 1rem;
+      background: #fff;
+    }
+    legend { padding: 0 0.35rem; font-weight: 600; font-size: 0.9rem; }
+    label { display: block; font-size: 0.85rem; margin-bottom: 0.35rem; color: #444; }
+    input[type="number"] { width: 5rem; padding: 0.4rem 0.5rem; border-radius: 6px; border: 1px solid #ccc; }
+    input[type="file"] { margin-top: 0.5rem; max-width: 100%; }
+    .row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-end; margin-bottom: 0.75rem; }
+    .btn {
+      cursor: pointer;
+      border: none;
+      border-radius: 8px;
+      padding: 0.55rem 1rem;
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-record { background: #c62828; color: #fff; }
+    .btn-record.recording { background: #6a1b9a; }
+    .btn-primary { background: #1565c0; color: #fff; }
+    .btn-secondary { background: #eceff1; color: #263238; }
+    #status { font-size: 0.85rem; color: #555; min-height: 1.25rem; margin: 0.5rem 0; }
+    #status.error { color: #b71c1c; }
+    .panel {
+      background: #fff;
+      border: 1px solid #d8dce3;
+      border-radius: 8px;
+      padding: 1rem;
+      margin-bottom: 1rem;
+    }
+    .panel h2 { font-size: 0.95rem; margin: 0 0 0.5rem; color: #37474f; }
+    .arabic { direction: rtl; font-size: 1.15rem; line-height: 1.7; unicode-bidi: plaintext; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { border: 1px solid #e0e0e0; padding: 0.45rem 0.5rem; text-align: left; vertical-align: top; }
+    th { background: #eceff1; font-weight: 600; }
+    td.kind { white-space: nowrap; font-variant: small-caps; }
+    td.wrong, td.correct { direction: rtl; font-family: inherit; }
+    .empty { color: #78909c; font-style: italic; }
+  </style>
+</head>
+<body>
+  <h1>Recitation check</h1>
+
+  <fieldset>
+    <legend>Verse</legend>
+    <div class="row">
+      <div>
+        <label for="surah">Surah</label>
+        <input id="surah" type="number" min="1" max="114" value="1" />
+      </div>
+      <div>
+        <label for="ayah">Ayah</label>
+        <input id="ayah" type="number" min="1" value="1" />
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Audio</legend>
+    <label for="file">Upload file</label>
+    <input id="file" type="file" accept="audio/*" />
+
+    <div class="row" style="margin-top: 1rem;">
+      <button type="button" id="recordBtn" class="btn btn-record">Record</button>
+      <button type="button" id="transcribeBtn" class="btn btn-primary">Transcribe</button>
+      <button type="button" id="clearBtn" class="btn btn-secondary">Clear recording</button>
+    </div>
+    <p id="status"></p>
+  </fieldset>
+
+  <div class="panel">
+    <h2>Transcription</h2>
+    <p id="transcription" class="arabic empty">—</p>
+  </div>
+
+  <div class="panel">
+    <h2>Mistakes</h2>
+    <div id="mistakesWrap">
+      <p class="empty" id="mistakesEmpty">Run transcribe to see word-level differences.</p>
+      <table id="mistakesTable" hidden>
+        <thead>
+          <tr>
+            <th>Kind</th>
+            <th>Wrong (heard)</th>
+            <th>Correct (expected)</th>
+          </tr>
+        </thead>
+        <tbody id="mistakesBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const statusEl = document.getElementById("status");
+      const recordBtn = document.getElementById("recordBtn");
+      const transcribeBtn = document.getElementById("transcribeBtn");
+      const clearBtn = document.getElementById("clearBtn");
+      const fileInput = document.getElementById("file");
+      const surahInput = document.getElementById("surah");
+      const ayahInput = document.getElementById("ayah");
+      const transcriptionEl = document.getElementById("transcription");
+      const mistakesEmpty = document.getElementById("mistakesEmpty");
+      const mistakesTable = document.getElementById("mistakesTable");
+      const mistakesBody = document.getElementById("mistakesBody");
+
+      let mediaRecorder = null;
+      let mediaStream = null;
+      let recordedChunks = [];
+      let recordedBlob = null;
+      let recording = false;
+
+      function setStatus(msg, isError) {
+        statusEl.textContent = msg || "";
+        statusEl.classList.toggle("error", !!isError);
+      }
+
+      function clearRecordingState() {
+        recordedBlob = null;
+        recordedChunks = [];
+        if (mediaRecorder && mediaRecorder.state !== "inactive") {
+          try { mediaRecorder.stop(); } catch (_) {}
+        }
+        if (mediaStream) {
+          mediaStream.getTracks().forEach(function (t) { t.stop(); });
+        }
+        mediaRecorder = null;
+        mediaStream = null;
+        recording = false;
+        recordBtn.textContent = "Record";
+        recordBtn.classList.remove("recording");
+        recordBtn.disabled = false;
+      }
+
+      clearBtn.addEventListener("click", function () {
+        clearRecordingState();
+        setStatus("Recording cleared.");
+      });
+
+      recordBtn.addEventListener("click", async function () {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          setStatus("Recording is not supported in this browser.", true);
+          return;
+        }
+        if (recording) {
+          recordBtn.disabled = true;
+          setStatus("Stopping…");
+          mediaRecorder.stop();
+          return;
+        }
+        try {
+          mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (e) {
+          setStatus("Microphone permission denied or unavailable.", true);
+          return;
+        }
+        recordedChunks = [];
+        recordedBlob = null;
+        var options = {};
+        if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("audio/webm")) {
+          options.mimeType = "audio/webm";
+        }
+        mediaRecorder = new MediaRecorder(mediaStream, options);
+        mediaRecorder.ondataavailable = function (ev) {
+          if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
+        };
+        mediaRecorder.onstop = function () {
+          if (mediaStream) {
+            mediaStream.getTracks().forEach(function (t) { t.stop(); });
+            mediaStream = null;
+          }
+          var mime = (mediaRecorder && mediaRecorder.mimeType) || "audio/webm";
+          recordedBlob = new Blob(recordedChunks, { type: mime });
+          recording = false;
+          recordBtn.textContent = "Record";
+          recordBtn.classList.remove("recording");
+          recordBtn.disabled = false;
+          setStatus("Recording ready. Press Transcribe or pick a file instead.");
+        };
+        mediaRecorder.start();
+        recording = true;
+        recordBtn.textContent = "Stop";
+        recordBtn.classList.add("recording");
+        setStatus("Recording… press Stop when finished.");
+      });
+
+      transcribeBtn.addEventListener("click", async function () {
+        var surah = String(parseInt(surahInput.value, 10) || 1);
+        var ayah = String(parseInt(ayahInput.value, 10) || 1);
+        var file = fileInput.files && fileInput.files[0];
+        if (!file && recordedBlob) {
+          var ext = recordedBlob.type.indexOf("webm") !== -1 ? "webm" : "bin";
+          file = new File([recordedBlob], "recording." + ext, { type: recordedBlob.type });
+        }
+        if (!file) {
+          setStatus("Upload an audio file or record first, then transcribe.", true);
+          return;
+        }
+
+        var fd = new FormData();
+        fd.append("file", file);
+        fd.append("surah", surah);
+        fd.append("ayah", ayah);
+
+        transcribeBtn.disabled = true;
+        setStatus("Transcribing (this can take a while)…");
+
+        transcriptionEl.textContent = "…";
+        transcriptionEl.classList.remove("empty");
+        mistakesEmpty.hidden = false;
+        mistakesTable.hidden = true;
+        mistakesBody.innerHTML = "";
+
+        try {
+          var res = await fetch("/transcribe", { method: "POST", body: fd });
+          var data;
+          try {
+            data = await res.json();
+          } catch (_) {
+            data = null;
+          }
+          if (!res.ok) {
+            var detail = (data && data.detail) ? data.detail : res.statusText;
+            setStatus("Error: " + detail, true);
+            transcriptionEl.textContent = "—";
+            transcriptionEl.classList.add("empty");
+            return;
+          }
+          setStatus("Done.");
+          transcriptionEl.textContent = data.transcription || "(empty)";
+          transcriptionEl.classList.toggle("empty", !data.transcription);
+
+          var mistakes = data.mistakes || [];
+          if (mistakes.length === 0) {
+            mistakesEmpty.textContent = "No mistakes detected for this alignment.";
+            mistakesEmpty.hidden = false;
+            mistakesTable.hidden = true;
+          } else {
+            mistakesEmpty.hidden = true;
+            mistakesTable.hidden = false;
+            mistakes.forEach(function (m) {
+              var tr = document.createElement("tr");
+              var tdK = document.createElement("td");
+              tdK.className = "kind";
+              tdK.textContent = m.kind || "";
+              var tdW = document.createElement("td");
+              tdW.className = "wrong";
+              tdW.textContent = m.wrong != null ? m.wrong : "—";
+              var tdC = document.createElement("td");
+              tdC.className = "correct";
+              tdC.textContent = m.correct != null ? m.correct : "—";
+              tr.appendChild(tdK);
+              tr.appendChild(tdW);
+              tr.appendChild(tdC);
+              mistakesBody.appendChild(tr);
+            });
+          }
+        } catch (err) {
+          setStatus("Network error: " + String(err), true);
+          transcriptionEl.textContent = "—";
+          transcriptionEl.classList.add("empty");
+        } finally {
+          transcribeBtn.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
